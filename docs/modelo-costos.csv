@@ -1,0 +1,53 @@
+escenario,servicio,operacion,cantidad_mensual,unidad,precio_unitario_fuente,costo_bruto_usd,beneficio_gratuito_usd,costo_final_usd
+Sin actividad,Lambda,crear-sesion (A),0,invocaciones,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,Lambda,registrar-asistencia (B),0,invocaciones,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,Lambda,generar-reporte (C),0,invocaciones,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,API Gateway,peticiones HTTP,0,solicitudes,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,DynamoDB,"escrituras (WRU, incl. GSI)",0,WRU,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,DynamoDB,"lecturas (RRU, get+query+scan)",0,RRU,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,DynamoDB,almacenamiento,0.0,GB-mes,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,S3,PUT reportes,0,PUT,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,S3,GET (descarga de reportes),0,GET,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,S3,almacenamiento reportes,0.0,GB-mes,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,EventBridge,regla diaria programada,30,invocaciones,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,CloudWatch Logs,ingesta de logs,0.0,GB,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Sin actividad,AWS Budgets,presupuesto mensual,1,budget,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Uso academico esperado,Lambda,crear-sesion (A),80,invocaciones,ver estimacion-costos.md,0.000063,0.000063,0.000000
+Uso academico esperado,Lambda,registrar-asistencia (B),2040,invocaciones,ver estimacion-costos.md,0.001258,0.001258,0.000000
+Uso academico esperado,Lambda,generar-reporte (C),140,invocaciones,ver estimacion-costos.md,0.000401,0.000401,0.000000
+Uso academico esperado,API Gateway,peticiones HTTP,2180,solicitudes,ver estimacion-costos.md,0.002180,0.000000,0.002180
+Uso academico esperado,DynamoDB,"escrituras (WRU, incl. GSI)",4160,WRU,ver estimacion-costos.md,0.005200,0.000000,0.005200
+Uso academico esperado,DynamoDB,"lecturas (RRU, get+query+scan)",4437,RRU,ver estimacion-costos.md,0.001109,0.000000,0.001109
+Uso academico esperado,DynamoDB,almacenamiento,0.0006,GB-mes,ver estimacion-costos.md,0.000152,0.000150,0.000002
+Uso academico esperado,S3,PUT reportes,140,PUT,ver estimacion-costos.md,0.000700,0.000000,0.000700
+Uso academico esperado,S3,GET (descarga de reportes),60,GET,ver estimacion-costos.md,0.000024,0.000000,0.000024
+Uso academico esperado,S3,almacenamiento reportes,0.00153,GB-mes,ver estimacion-costos.md,0.000035,0.000000,0.000035
+Uso academico esperado,EventBridge,regla diaria programada,30,invocaciones,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Uso academico esperado,CloudWatch Logs,ingesta de logs,0.00431,GB,ver estimacion-costos.md,0.002155,0.002155,0.000000
+Uso academico esperado,AWS Budgets,presupuesto mensual,1,budget,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Doble volumen,Lambda,crear-sesion (A),160,invocaciones,ver estimacion-costos.md,0.000125,0.000125,0.000000
+Doble volumen,Lambda,registrar-asistencia (B),4080,invocaciones,ver estimacion-costos.md,0.002516,0.002516,0.000000
+Doble volumen,Lambda,generar-reporte (C),280,invocaciones,ver estimacion-costos.md,0.000803,0.000803,0.000000
+Doble volumen,API Gateway,peticiones HTTP,4360,solicitudes,ver estimacion-costos.md,0.004360,0.000000,0.004360
+Doble volumen,DynamoDB,"escrituras (WRU, incl. GSI)",8320,WRU,ver estimacion-costos.md,0.010400,0.000000,0.010400
+Doble volumen,DynamoDB,"lecturas (RRU, get+query+scan)",8874,RRU,ver estimacion-costos.md,0.002218,0.000000,0.002218
+Doble volumen,DynamoDB,almacenamiento,0.0012,GB-mes,ver estimacion-costos.md,0.000303,0.000300,0.000003
+Doble volumen,S3,PUT reportes,280,PUT,ver estimacion-costos.md,0.001400,0.000000,0.001400
+Doble volumen,S3,GET (descarga de reportes),120,GET,ver estimacion-costos.md,0.000048,0.000000,0.000048
+Doble volumen,S3,almacenamiento reportes,0.00305,GB-mes,ver estimacion-costos.md,0.000070,0.000000,0.000070
+Doble volumen,EventBridge,regla diaria programada,30,invocaciones,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Doble volumen,CloudWatch Logs,ingesta de logs,0.00862,GB,ver estimacion-costos.md,0.004311,0.004311,0.000000
+Doble volumen,AWS Budgets,presupuesto mensual,1,budget,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Diez veces,Lambda,crear-sesion (A),800,invocaciones,ver estimacion-costos.md,0.000627,0.000627,0.000000
+Diez veces,Lambda,registrar-asistencia (B),20400,invocaciones,ver estimacion-costos.md,0.012580,0.012580,0.000000
+Diez veces,Lambda,generar-reporte (C),1400,invocaciones,ver estimacion-costos.md,0.004013,0.004013,0.000000
+Diez veces,API Gateway,peticiones HTTP,21800,solicitudes,ver estimacion-costos.md,0.021800,0.000000,0.021800
+Diez veces,DynamoDB,"escrituras (WRU, incl. GSI)",41600,WRU,ver estimacion-costos.md,0.052000,0.000000,0.052000
+Diez veces,DynamoDB,"lecturas (RRU, get+query+scan)",44370,RRU,ver estimacion-costos.md,0.011092,0.000000,0.011092
+Diez veces,DynamoDB,almacenamiento,0.0061,GB-mes,ver estimacion-costos.md,0.001516,0.001516,0.000000
+Diez veces,S3,PUT reportes,1400,PUT,ver estimacion-costos.md,0.007000,0.000000,0.007000
+Diez veces,S3,GET (descarga de reportes),600,GET,ver estimacion-costos.md,0.000240,0.000000,0.000240
+Diez veces,S3,almacenamiento reportes,0.01526,GB-mes,ver estimacion-costos.md,0.000351,0.000000,0.000351
+Diez veces,EventBridge,regla diaria programada,30,invocaciones,ver estimacion-costos.md,0.000000,0.000000,0.000000
+Diez veces,CloudWatch Logs,ingesta de logs,0.04311,GB,ver estimacion-costos.md,0.021553,0.021553,0.000000
+Diez veces,AWS Budgets,presupuesto mensual,1,budget,ver estimacion-costos.md,0.000000,0.000000,0.000000

@@ -3,3 +3,6 @@ templates:
 ignore_checks:
   # Code: ../build/... solo es valido tras "aws cloudformation package" (scripts/deploy.sh)
   - W3002
+  # AWS::Budgets::Budget es un servicio global: cfn-lint solo lo reconoce en
+  # us-east-1 (region del proyecto) y reporta E3006 para las demas regiones.
+  - E3006

@@ -30,6 +30,15 @@ mkdir -p build/crear_sesion
 rm -rf build/crear_sesion/bin build/crear_sesion/share
 cp app/crear_sesion/handler.py build/crear_sesion/
 
+echo ">> Construyendo generar_reporte (Integrante C: handler + tzdata)"
+mkdir -p build/generar_reporte
+"$PY" -m pip install -q --upgrade \
+  --target build/generar_reporte \
+  --platform manylinux2014_aarch64 --python-version 3.12 --only-binary=:all: \
+  -r app/generar_reporte/requirements.txt
+rm -rf build/generar_reporte/bin build/generar_reporte/share
+cp app/generar_reporte/handler.py build/generar_reporte/
+
 echo ">> Empaquetando plantilla"
 aws cloudformation package \
   --template-file iac/main.yaml \

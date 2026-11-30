@@ -55,6 +55,36 @@ Parameters:
     Type: Number
     Default: 100
     Description: rafaga maxima para POST /asistencias
+  # --- Parametros del Integrante C (reportes y costos) ---
+  RetencionReportesDias:
+    Type: Number
+    Default: 30
+    Description: dias que se conservan los reportes HTML en S3 antes de expirar
+  UrlExpiraSegundos:
+    Type: Number
+    Default: 300
+    Description: >
+      duracion de la URL prefirmada del reporte en segundos. En AWS Academy las
+      credenciales temporales pueden limitar la duracion efectiva.
+  HabilitarPresupuesto:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >
+      Crea un AWS::Budgets::Budget de 1 USD. AWS Academy Learner Lab suele
+      restringir Budgets; por eso viene desactivado para no romper el stack.
+  EmailResponsable:
+    Type: String
+    Default: ""
+    Description: >
+      Correo que recibe la alerta de presupuesto (80% y 100% de 1 USD). No se
+      incluye ningun correo real en el repositorio; se pasa al desplegar.
+
+Conditions:
+  # El Budget solo se crea si se pide explicitamente Y hay un correo.
+  CrearPresupuesto: !And
+    - !Equals [!Ref HabilitarPresupuesto, "true"]
+    - !Not [!Equals [!Ref EmailResponsable, ""]]
 
 Resources:
   # ===========================================================================
@@ -474,6 +504,216 @@ Resources:
   # Bucket de reportes, EventBridge, Lambda generar-reporte, ruta GET /reportes
   # ===========================================================================
 
+  # --- Bucket S3 privado para los reportes HTML ---
+  # Privado del todo: sin acceso publico, cifrado SSE-S3, sin ACL
+  # (BucketOwnerEnforced). El acceso se hace solo con URL prefirmada.
+  BucketReportes:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "gtn-${NombreEquipo}-reportes-${AWS::AccountId}"
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced   # desactiva ACL por completo
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256   # SSE-S3 (sin costo adicional de KMS)
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpirarReportesAntiguos
+            Status: Enabled
+            Prefix: reportes/
+            ExpirationInDays: !Ref RetencionReportesDias
+      Tags:
+        - {Key: Curso, Value: GTN-2026-2}
+        - {Key: Equipo, Value: !Ref NombreEquipo}
+        - {Key: Proyecto, Value: asistencia-qr}
+        - {Key: Ambiente, Value: !Ref Ambiente}
+
+  # Politica que exige HTTPS (deniega cualquier acceso no cifrado en transito).
+  PoliticaBucketReportes:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BucketReportes
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: SoloHTTPS
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt BucketReportes.Arn
+              - !Sub "${BucketReportes.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  # --- Borrado limpio del bucket de reportes (mismo patron que A para el web) ---
+  # Evita que delete-stack falle con BucketNotEmpty. Solo actua al borrar el
+  # stack. Igual que en la parte de A, NO se declara su LogGroup a proposito
+  # (ver nota en FuncionVaciarBucketWeb).
+  FuncionVaciarBucketReportes:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "gtn-${NombreEquipo}-vaciar-bucket-reportes"
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 128
+      Timeout: 120
+      Handler: index.handler
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${NombreRolLambda}"
+      Environment:
+        Variables:
+          BUCKET: !Ref BucketReportes
+      Tags:
+        - {Key: Curso, Value: GTN-2026-2}
+        - {Key: Equipo, Value: !Ref NombreEquipo}
+        - {Key: Proyecto, Value: asistencia-qr}
+        - {Key: Ambiente, Value: !Ref Ambiente}
+      Code:
+        ZipFile: |
+          import os
+          import boto3
+          import cfnresponse
+
+          s3 = boto3.resource("s3")
+
+          def handler(event, context):
+              try:
+                  if event["RequestType"] == "Delete":
+                      bucket = s3.Bucket(os.environ["BUCKET"])
+                      bucket.object_versions.delete()
+                      bucket.objects.all().delete()
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+              except Exception as exc:  # noqa: BLE001
+                  print(f"ERROR al vaciar el bucket de reportes: {type(exc).__name__}: {exc}")
+                  estado = cfnresponse.SUCCESS if event.get("RequestType") == "Delete" else cfnresponse.FAILED
+                  cfnresponse.send(event, context, estado, {})
+
+  VaciarBucketReportes:
+    Type: AWS::CloudFormation::CustomResource
+    DependsOn: BucketReportes
+    Properties:
+      ServiceToken: !GetAtt FuncionVaciarBucketReportes.Arn
+
+  LogsGenerarReporte:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/gtn-${NombreEquipo}-generar-reporte"
+      RetentionInDays: 7
+      Tags:
+        - {Key: Curso, Value: GTN-2026-2}
+        - {Key: Equipo, Value: !Ref NombreEquipo}
+
+  FuncionGenerarReporte:
+    Type: AWS::Lambda::Function
+    DependsOn: LogsGenerarReporte
+    Properties:
+      FunctionName: !Sub "gtn-${NombreEquipo}-generar-reporte"
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 256   # arma el HTML en memoria; holgado para cursos grandes
+      Timeout: 30
+      Handler: handler.lambda_handler
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${NombreRolLambda}"
+      # "aws cloudformation package" reemplaza esta ruta (ver scripts/deploy.sh).
+      # build/generar_reporte incluye handler.py + tzdata (datos de zona horaria).
+      Code: ../build/generar_reporte
+      Environment:
+        Variables:
+          TABLA_ASISTENCIAS: !Ref TablaAsistencias
+          INDICE_CURSO_FECHA: curso-fecha-index
+          BUCKET_REPORTES: !Ref BucketReportes
+          PREFIJO_REPORTES: reportes
+          URL_EXPIRA_SEG: !Ref UrlExpiraSegundos
+          ZONA_HORARIA: America/Bogota
+      Tags:
+        - {Key: Curso, Value: GTN-2026-2}
+        - {Key: Equipo, Value: !Ref NombreEquipo}
+        - {Key: Proyecto, Value: asistencia-qr}
+        - {Key: Ambiente, Value: !Ref Ambiente}
+
+  IntegracionGenerarReporte:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref Api
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt FuncionGenerarReporte.Arn
+      PayloadFormatVersion: "2.0"
+
+  RutaGenerarReporte:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref Api
+      RouteKey: "GET /reportes"
+      Target: !Sub "integrations/${IntegracionGenerarReporte}"
+
+  PermisoApiGenerarReporte:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref FuncionGenerarReporte
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/GET/reportes"
+
+  # --- EventBridge: regla diaria 23:00 America/Bogota = 04:00 UTC del dia sgte ---
+  # A las 04:00 UTC aun son las 23:00 del dia anterior en Colombia; la Lambda
+  # calcula la fecha logica con el timestamp del evento (zona America/Bogota).
+  ReglaReporteDiario:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "gtn-${NombreEquipo}-reporte-diario"
+      Description: Genera los reportes de asistencia del dia (23:00 Colombia)
+      ScheduleExpression: "cron(0 4 * * ? *)"
+      State: ENABLED
+      Targets:
+        - Id: generar-reporte
+          Arn: !GetAtt FuncionGenerarReporte.Arn
+
+  PermisoEventBridgeGenerarReporte:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref FuncionGenerarReporte
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ReglaReporteDiario.Arn
+
+  # --- Presupuesto (HU-04). Condicional: AWS Academy suele bloquear Budgets. ---
+  PresupuestoMensual:
+    Type: AWS::Budgets::Budget
+    Condition: CrearPresupuesto
+    Properties:
+      Budget:
+        BudgetName: !Sub "gtn-${NombreEquipo}-presupuesto-1usd"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: 1
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref EmailResponsable
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref EmailResponsable
+
 Outputs:
   ApiUrl:
     Description: URL base de la API (B y C la usan para sus rutas)
@@ -502,3 +742,19 @@ Outputs:
   WebUrlEstudiante:
     Description: URL de la pagina del estudiante (usar como ScanBaseUrl)
     Value: !Sub "${BucketWeb.WebsiteURL}/estudiante/index.html"
+  # --- Outputs del Integrante C ---
+  BucketReportesNombre:
+    Description: Nombre del bucket S3 privado de reportes (HU-03)
+    Value: !Ref BucketReportes
+  GenerarReporteNombre:
+    Description: Nombre de la Lambda generar-reporte
+    Value: !Ref FuncionGenerarReporte
+  ReportesUrl:
+    Description: Endpoint de consulta de reportes (GET con courseId y date)
+    Value: !Sub "${Api.ApiEndpoint}/reportes"
+  ReglaReporteDiarioNombre:
+    Description: Nombre de la regla EventBridge que dispara el reporte diario
+    Value: !Ref ReglaReporteDiario
+  WebUrlReportes:
+    Description: URL de la pagina de coordinacion (consulta de reportes)
+    Value: !Sub "${BucketWeb.WebsiteURL}/reportes/index.html"

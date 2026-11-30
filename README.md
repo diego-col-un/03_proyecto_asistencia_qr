@@ -5,9 +5,9 @@
 | Campo | Valor |
 |---|---|
 | Proyecto | 03 · Sistema de asistencia con QR (serverless) |
-| Integrantes | Alejandro Ospina Parra (A · HU-01), Diego Fernando Aristizábal Gutiérrez 1055751123 (HU-02), _(pendiente C · HU-03/04)_ |
+| Integrantes | Alejandro Ospina Parra (A · HU-01), Diego Fernando Aristizábal Gutiérrez 1055751123 (HU-02), Esteban (C · HU-03/HU-04) |
 | URL demo | https://... _(pendiente)_ |
-| Costo mensual real | USD ... (objetivo: < 1 USD) |
+| Costo mensual estimado | ~0,01 USD (uso esperado) · objetivo < 1 USD — ver `docs/estimacion-costos.md` |
 | Despliegue | `./scripts/deploy.sh <nombre-equipo>` (ver "Cómo levantar") |
 
 ## 🏗️ Arquitectura
@@ -36,7 +36,18 @@ Componentes: **API Gateway (HTTP API v2)** · **Lambda** (Python 3.12, arm64, 12
 
 ## 💰 Costos
 
-Ver `docs/costos.md` — estimado vs real y optimizaciones aplicadas.
+Ver `docs/costos.md` (resumen), `docs/estimacion-costos.md` y
+`docs/costo-por-solicitud.md`. El modelo ajustable es `docs/modelo_costos.py`.
+Con el uso académico esperado el sistema completo cuesta ~0,01 USD/mes; a 10× el
+uso, ~0,13 USD/mes. Objetivo ≤ 1 USD/mes: cumplido.
+
+## 📊 Reportes (HU-03) y costos (HU-04) — Integrante C
+
+- Endpoint `GET /reportes?courseId=&date=` → URL prefirmada de un HTML privado.
+- Reporte automático diario con EventBridge (23:00 Colombia).
+- Página de coordinación en `app/web/reportes/`.
+- Documentación: `docs/integrante-c.md`, `docs/arquitectura-reportes.md`,
+  `docs/pruebas-integrante-c.md`, `docs/guia-despliegue.md`.
 
 ## 🚀 Cómo levantar
 
@@ -74,7 +85,9 @@ app/
   generar_reporte/       Lambda HU-03 (reporte automático)
   web/docente/           página del docente
   web/estudiante/        página del estudiante
+  web/reportes/          página de coordinación (HU-03)
 iac/main.yaml            plantilla CloudFormation completa
 scripts/                 deploy.sh y pruebas
-docs/                    decisiones y costos
+tests/                   pruebas unitarias (test_generar_reporte.py)
+docs/                    decisiones, costos y documentación por integrante
 ```
