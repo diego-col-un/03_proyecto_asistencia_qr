@@ -1,0 +1,5 @@
+# Solo datos de zonas horarias IANA para zoneinfo (America/Bogota).
+# El runtime de AWS Lambda (Amazon Linux) ya los trae, pero declararlo
+# garantiza que zoneinfo funcione en cualquier entorno (p. ej. Windows en las
+# pruebas locales). No incluye codigo, solo la base tzdata; peso minimo.
+tzdata
