@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reportes de asistencia — Coordinación</title>
+<style>
+  :root{--bg:#f5f6f8;--card:#fff;--tx:#1b1f24;--mut:#5b6572;--bd:#d0d5dc;--pri:#1f5fd1;--ok:#0f7b3f;--okbg:#e3f5ea;--warn:#8a5a00;--warnbg:#fff1d6;--err:#a3261b;--errbg:#fde7e4}
+  @media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1e232a;--tx:#eceff3;--mut:#9aa5b3;--bd:#39414c;--pri:#6ea0ff;--ok:#6fd49a;--okbg:#14301f;--warn:#f0c066;--warnbg:#33290f;--err:#ff9a90;--errbg:#3a1a17}}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  main{width:100%;max-width:460px;background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:24px}
+  h1{font-size:1.35rem;margin:0 0 4px}
+  p.sub{margin:0 0 20px;color:var(--mut)}
+  label{display:block;font-weight:600;margin:14px 0 6px}
+  input{width:100%;padding:14px;font-size:1.05rem;border:1px solid var(--bd);border-radius:10px;background:var(--bg);color:var(--tx)}
+  input:focus{outline:3px solid var(--pri);outline-offset:1px}
+  button{width:100%;margin-top:18px;padding:14px;font-size:1.05rem;font-weight:600;border:0;border-radius:10px;background:var(--pri);color:#fff;cursor:pointer}
+  button:disabled{opacity:.6;cursor:default}
+  #msg{margin-top:18px;padding:14px;border-radius:10px;display:none}
+  #msg.ok{display:block;background:var(--okbg);color:var(--ok)}
+  #msg.warn{display:block;background:var(--warnbg);color:var(--warn)}
+  #msg.err{display:block;background:var(--errbg);color:var(--err)}
+  #msg strong{display:block;margin-bottom:2px}
+  #abrir{display:none;margin-top:14px;text-align:center}
+  #abrir a{display:inline-block;width:100%;padding:14px;border-radius:10px;background:var(--ok);color:#fff;font-weight:600;text-decoration:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>Reportes de asistencia</h1>
+  <p class="sub">Coordinación · consulta el reporte de un curso en una fecha.</p>
+  <div id="form">
+    <label for="course">Identificador del curso</label>
+    <input id="course" autocomplete="off" maxlength="20" placeholder="Ej.: GC-101">
+    <label for="fecha">Fecha de la sesión</label>
+    <input id="fecha" type="date">
+    <button id="btn" type="button">Consultar reporte</button>
+  </div>
+  <div id="msg" role="status" aria-live="polite"></div>
+  <div id="abrir"><a id="link" href="#" target="_blank" rel="noopener">Abrir reporte</a></div>
+</main>
+<script src="config.js"></script>
+<script>
+(function () {
+  var API = ((window.APP_CONFIG || {}).API_URL || "").replace(/\/+$/, "");
+  var $ = function (id) { return document.getElementById(id); };
+  var course = $("course"), fecha = $("fecha"), btn = $("btn"), msg = $("msg"), abrir = $("abrir"), link = $("link");
+
+  // courseId: mismo criterio que la API (2 a 20: letras, numeros, - o _).
+  var COURSE_RE = /^[A-Za-z0-9_-]{2,20}$/;
+  var DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+  function show(kind, title, text) {
+    msg.className = kind;
+    msg.innerHTML = "";
+    var s = document.createElement("strong");
+    s.textContent = title;
+    msg.appendChild(s);
+    msg.appendChild(document.createTextNode(text));
+  }
+
+  if (!API) {
+    $("form").style.display = "none";
+    show("err", "Página sin configurar", "Falta la URL de la API en config.js.");
+    return;
+  }
+
+  async function consultar() {
+    abrir.style.display = "none";
+    var c = course.value.trim();
+    var d = fecha.value.trim();
+    if (!COURSE_RE.test(c)) {
+      show("warn", "Revisa el curso", "De 2 a 20 caracteres: letras, números, - o _.");
+      return;
+    }
+    if (!DATE_RE.test(d)) {
+      show("warn", "Revisa la fecha", "Selecciona una fecha válida.");
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = "Consultando...";
+    show("warn", "Generando reporte...", "Esto puede tardar unos segundos.");
+    var ctrl = new AbortController();
+    var t = setTimeout(function () { ctrl.abort(); }, 30000);
+    try {
+      // encodeURIComponent protege los parametros de consulta.
+      var q = "?courseId=" + encodeURIComponent(c) + "&date=" + encodeURIComponent(d);
+      var r = await fetch(API + "/reportes" + q, { method: "GET", signal: ctrl.signal });
+      var data = {};
+      try { data = await r.json(); } catch (e) {}
+      if (r.status === 200 && data.url) {
+        show("ok", "Reporte listo", "Usa el botón para abrirlo (el enlace es temporal).");
+        link.href = data.url;
+        abrir.style.display = "block";
+      } else if (r.status === 400) {
+        show("warn", "Datos no válidos", (data && data.error) ? data.error : "Revisa el curso y la fecha.");
+      } else if (r.status === 429) {
+        show("warn", "Muchas solicitudes", "Espera unos segundos e inténtalo de nuevo.");
+      } else {
+        show("err", "No se pudo generar", "Inténtalo de nuevo en un momento.");
+      }
+    } catch (e) {
+      show("err", "Sin conexión", "No pudimos contactar al servidor. Revisa tu internet.");
+    } finally {
+      clearTimeout(t);
+      btn.disabled = false;
+      btn.textContent = "Consultar reporte";
+    }
+  }
+
+  btn.addEventListener("click", consultar);
+})();
+</script>
+</body>
+</html>
