@@ -19,6 +19,8 @@ import segno
 
 TABLE_NAME = os.environ.get("TABLE_NAME", "")
 SCAN_BASE_URL = os.environ.get("SCAN_BASE_URL", "")
+# Secreto compartido que protege el endpoint. Si esta vacio, no se exige.
+API_SECRET = os.environ.get("API_SECRET", "")
 DEFAULT_DURATION = int(os.environ.get("DEFAULT_DURATION", "180"))
 MAX_DURATION = int(os.environ.get("MAX_DURATION", "900"))
 MIN_DURATION = int(os.environ.get("MIN_DURATION", "30"))
@@ -50,6 +52,26 @@ def _response(status, body):
         },
         "body": json.dumps(body),
     }
+
+
+def _get_header(event, nombre):
+    """Lee un header sin importar mayusculas/minusculas (HTTP API los normaliza
+    a minusculas, pero no damos nada por sentado)."""
+    headers = event.get("headers") or {}
+    objetivo = nombre.lower()
+    for clave, valor in headers.items():
+        if clave.lower() == objetivo:
+            return valor
+    return None
+
+
+def _secreto_valido(event):
+    """True si el endpoint no exige secreto, o si el header coincide con el."""
+    if not API_SECRET:
+        return True  # proteccion desactivada (parametro SecretoDocente vacio)
+    recibido = _get_header(event, "x-api-secret") or ""
+    # Comparacion en tiempo constante para no filtrar el secreto por timing.
+    return secrets.compare_digest(recibido, API_SECRET)
 
 
 def _parse_body(event):
@@ -104,6 +126,10 @@ def _make_qr_svg(text):
 
 
 def lambda_handler(event, context):
+    # Proteccion del endpoint del docente (secreto compartido en header).
+    if not _secreto_valido(event):
+        return _response(401, {"error": "No autorizado"})
+
     try:
         data = _parse_body(event)
         course_id, duration, teacher_id = _validate(data)
