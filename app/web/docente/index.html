@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generar QR de asistencia</title>
+<style>
+  :root{--bg:#f5f6f8;--card:#fff;--tx:#1b1f24;--mut:#5b6572;--bd:#d0d5dc;--pri:#1f5fd1;--ok:#0f7b3f;--okbg:#e3f5ea;--warn:#8a5a00;--warnbg:#fff1d6;--err:#a3261b;--errbg:#fde7e4}
+  @media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1e232a;--tx:#eceff3;--mut:#9aa5b3;--bd:#39414c;--pri:#6ea0ff;--ok:#6fd49a;--okbg:#14301f;--warn:#f0c066;--warnbg:#33290f;--err:#ff9a90;--errbg:#3a1a17}}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  main{width:100%;max-width:460px;background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:24px}
+  h1{font-size:1.35rem;margin:0 0 4px}
+  p.sub{margin:0 0 20px;color:var(--mut)}
+  label{display:block;font-weight:600;margin-bottom:6px}
+  .row{margin-bottom:14px}
+  input{width:100%;padding:14px;font-size:1.1rem;border:1px solid var(--bd);border-radius:10px;background:var(--bg);color:var(--tx)}
+  input:focus{outline:3px solid var(--pri);outline-offset:1px}
+  button{width:100%;margin-top:4px;padding:14px;font-size:1.05rem;font-weight:600;border:0;border-radius:10px;background:var(--pri);color:#fff;cursor:pointer}
+  button:disabled{opacity:.6;cursor:default}
+  #msg{margin-top:18px;padding:14px;border-radius:10px;display:none}
+  #msg.ok{display:block;background:var(--okbg);color:var(--ok)}
+  #msg.warn{display:block;background:var(--warnbg);color:var(--warn)}
+  #msg.err{display:block;background:var(--errbg);color:var(--err)}
+  #msg strong{display:block;margin-bottom:2px}
+  #resultado{margin-top:20px;text-align:center;display:none}
+  #qr{width:260px;height:260px;margin:0 auto;background:#fff;border-radius:12px;padding:12px}
+  #qr svg{width:100%;height:100%;display:block}
+  .meta{margin-top:12px;color:var(--mut);font-size:.95rem}
+  .cuenta{font-size:1.5rem;font-weight:700;color:var(--pri)}
+  .cuenta.vence{color:var(--err)}
+  .toggle{display:flex;align-items:center;gap:8px;margin-top:10px;color:var(--mut);font-size:.95rem}
+  .toggle input{width:auto}
+</style>
+</head>
+<body>
+<main>
+  <h1>Generar QR de asistencia</h1>
+  <p class="sub">Ingresa el código del curso y genera un QR efímero para que los estudiantes registren su asistencia.</p>
+
+  <div id="form">
+    <div class="row">
+      <label for="curso">Código del curso</label>
+      <input id="curso" autocomplete="off" maxlength="20" placeholder="Ej.: GC-101">
+    </div>
+    <div class="row">
+      <label for="dur">Duración del QR (segundos)</label>
+      <input id="dur" inputmode="numeric" autocomplete="off" maxlength="3" placeholder="180">
+    </div>
+    <button id="btn" type="button">Generar QR</button>
+    <label class="toggle"><input id="auto" type="checkbox" checked> Regenerar automáticamente al vencer</label>
+  </div>
+
+  <div id="msg" role="status" aria-live="polite"></div>
+
+  <div id="resultado">
+    <div id="qr" aria-label="Código QR de la sesión"></div>
+    <div class="meta">
+      Curso <strong id="r-curso"></strong> · vence en
+      <span id="cuenta" class="cuenta">—</span>
+    </div>
+    <button id="nuevo" type="button">Generar uno nuevo</button>
+  </div>
+</main>
+
+<script src="config.js"></script>
+<script>
+(function () {
+  var cfg = window.APP_CONFIG || {};
+  var API = (cfg.API_URL || "").replace(/\/+$/, "");
+  var SECRET = cfg.API_SECRET || "";
+
+  var $ = function (id) { return document.getElementById(id); };
+  var curso = $("curso"), dur = $("dur"), btn = $("btn"), msg = $("msg");
+  var resultado = $("resultado"), qr = $("qr"), cuenta = $("cuenta"), auto = $("auto");
+
+  var timer = null;        // intervalo de la cuenta regresiva
+  var ultimoCurso = "";    // para "generar uno nuevo" y la regeneración automática
+  var ultimaDur = "";
+
+  function show(kind, title, text) {
+    msg.className = kind;
+    msg.innerHTML = "";
+    var s = document.createElement("strong");
+    s.textContent = title;
+    msg.appendChild(s);
+    msg.appendChild(document.createTextNode(text));
+  }
+  function limpiarMsg() { msg.className = ""; msg.textContent = ""; }
+
+  if (!API) {
+    $("form").style.display = "none";
+    show("err", "Página sin configurar", "Falta la URL de la API en config.js.");
+    return;
+  }
+
+  function detenerCuenta() { if (timer) { clearInterval(timer); timer = null; } }
+
+  function iniciarCuenta(expiresAt) {
+    detenerCuenta();
+    function tick() {
+      var restante = expiresAt - Math.floor(Date.now() / 1000);
+      if (restante <= 0) {
+        cuenta.textContent = "0 s";
+        cuenta.classList.add("vence");
+        detenerCuenta();
+        if (auto.checked && ultimoCurso) {
+          show("warn", "QR regenerado", "El anterior venció; se generó uno nuevo automáticamente.");
+          generar(ultimoCurso, ultimaDur);
+        } else {
+          show("warn", "El QR venció", "Genera uno nuevo para seguir registrando asistencia.");
+        }
+        return;
+      }
+      cuenta.classList.remove("vence");
+      var m = Math.floor(restante / 60), s = restante % 60;
+      cuenta.textContent = m > 0 ? (m + " min " + s + " s") : (s + " s");
+    }
+    tick();
+    timer = setInterval(tick, 1000);
+  }
+
+  async function generar(cursoId, duracion) {
+    limpiarMsg();
+    btn.disabled = true;
+    btn.textContent = "Generando...";
+
+    var cuerpo = { courseId: cursoId };
+    if (duracion) cuerpo.durationSeconds = Number(duracion);
+
+    var headers = { "Content-Type": "application/json" };
+    if (SECRET) headers["x-api-secret"] = SECRET;
+
+    var ctrl = new AbortController();
+    var t = setTimeout(function () { ctrl.abort(); }, 10000);
+    try {
+      var r = await fetch(API + "/sesiones", {
+        method: "POST",
+        headers: headers,
+        body: JSON.stringify(cuerpo),
+        signal: ctrl.signal
+      });
+      var data = null;
+      try { data = await r.json(); } catch (e) {}
+
+      if (r.status === 200 && data && data.qrSvg) {
+        ultimoCurso = cursoId;
+        ultimaDur = duracion;
+        qr.innerHTML = data.qrSvg;           // SVG generado por la Lambda (segno)
+        $("r-curso").textContent = cursoId;
+        resultado.style.display = "block";
+        iniciarCuenta(data.expiresAt);
+      } else if (r.status === 401) {
+        show("err", "No autorizado", "El secreto del docente es incorrecto o falta. Revisa config.js.");
+      } else if (r.status === 400) {
+        show("warn", "Datos no válidos", (data && data.error) || "Revisa el curso y la duración.");
+      } else if (r.status === 429) {
+        show("warn", "Muchas solicitudes", "Espera unos segundos e inténtalo de nuevo.");
+      } else {
+        show("err", "Error del servidor", "No se pudo generar el QR. Inténtalo de nuevo en un momento.");
+      }
+    } catch (e) {
+      show("err", "Sin conexión", "No pudimos contactar al servidor. Revisa tu internet e inténtalo de nuevo.");
+    } finally {
+      clearTimeout(t);
+      btn.disabled = false;
+      btn.textContent = "Generar QR";
+    }
+  }
+
+  function onGenerar() {
+    var c = curso.value.trim();
+    if (!/^[A-Za-z0-9_-]{2,20}$/.test(c)) {
+      show("warn", "Revisa el curso", "De 2 a 20 caracteres: letras, números, - o _.");
+      return;
+    }
+    var d = dur.value.replace(/\s+/g, "");
+    if (d && (!/^[0-9]+$/.test(d) || Number(d) < 30 || Number(d) > 900)) {
+      show("warn", "Revisa la duración", "Debe ser un número entre 30 y 900 segundos.");
+      return;
+    }
+    generar(c, d);
+  }
+
+  btn.addEventListener("click", onGenerar);
+  curso.addEventListener("keydown", function (e) { if (e.key === "Enter") onGenerar(); });
+  dur.addEventListener("keydown", function (e) { if (e.key === "Enter") onGenerar(); });
+  $("nuevo").addEventListener("click", function () { if (ultimoCurso) generar(ultimoCurso, ultimaDur); });
+})();
+</script>
+</body>
+</html>

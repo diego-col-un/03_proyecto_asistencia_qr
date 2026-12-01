@@ -53,12 +53,39 @@ aws cloudformation deploy \
   --capabilities CAPABILITY_NAMED_IAM \
   --region "$REGION"
 
+echo ">> Preparando paginas web (config.js con la URL de la API)"
+API_URL="$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$REGION" \
+  --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" --output text)"
+# El secreto del docente es NoEcho (no se puede leer del stack): se toma del
+# parametro SecretoDocente=... que se haya pasado a este script, si existe.
+SECRETO_DOCENTE=""
+for arg in "$@"; do
+  case "$arg" in SecretoDocente=*) SECRETO_DOCENTE="${arg#SecretoDocente=}" ;; esac
+done
+
+# Se trabaja sobre una copia en build/ para NO ensuciar los config.js del repo
+# (que viven con API_URL vacio). build/ esta en .gitignore.
+rm -rf build/web
+cp -r app/web build/web
+if [ -n "$API_URL" ] && [ "$API_URL" != "None" ]; then
+  for pagina in estudiante reportes; do
+    if [ -d "build/web/${pagina}" ]; then
+      printf 'window.APP_CONFIG = { API_URL: "%s" };\n' "$API_URL" > "build/web/${pagina}/config.js"
+    fi
+  done
+  printf 'window.APP_CONFIG = { API_URL: "%s", API_SECRET: "%s" };\n' \
+    "$API_URL" "$SECRETO_DOCENTE" > "build/web/docente/config.js"
+  echo "   config.js generado (API_URL=${API_URL})"
+else
+  echo "   (aviso: no se encontro el output ApiUrl; los config.js quedan vacios)"
+fi
+
 echo ">> Subiendo paginas web al bucket de hosting"
 BUCKET_WEB="$(aws cloudformation describe-stacks --stack-name "$STACK" --region "$REGION" \
   --query "Stacks[0].Outputs[?OutputKey=='BucketWebNombre'].OutputValue" --output text)"
 if [ -n "$BUCKET_WEB" ] && [ "$BUCKET_WEB" != "None" ]; then
-  # --delete mantiene el bucket en sincronia con app/web (borra lo que ya no exista).
-  aws s3 sync app/web "s3://${BUCKET_WEB}" --delete \
+  # --delete mantiene el bucket en sincronia con build/web (borra lo que ya no exista).
+  aws s3 sync build/web "s3://${BUCKET_WEB}" --delete \
     --cache-control "no-cache" --region "$REGION"
 else
   echo "   (aviso: no se encontro el output BucketWebNombre; se omite la subida)"
