@@ -45,6 +45,22 @@ Parameters:
     Type: Number
     Default: 10
     Description: rafaga maxima de solicitudes en la API
+  SecretoDocente:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: >
+      Secreto compartido que protege POST /sesiones. Si se deja vacio, el
+      endpoint queda abierto (util para pruebas). Si tiene valor, la pagina
+      del docente debe enviarlo en el header x-api-secret y crear_sesion lo
+      valida (401 si no coincide). Se pasa al desplegar, nunca va al repo.
+  OrigenWebPermitido:
+    Type: String
+    Default: "*"
+    Description: >
+      Origen permitido por CORS (AllowOrigins). Por defecto "*" para no romper
+      pruebas; en produccion se fija a la URL del sitio web del equipo
+      (output WebUrlBase), p. ej. http://gtn-<equipo>-web-<cuenta>.s3-website-...
   AsistenciasThrottleRate:
     Type: Number
     Default: 50
@@ -97,9 +113,10 @@ Resources:
       Name: !Sub "gtn-${NombreEquipo}-api"
       ProtocolType: HTTP
       # Las paginas viven en S3 (otro origen), por eso se necesita CORS.
-      # TODO (semana 3): restringir AllowOrigins a la URL real de las paginas.
+      # AllowOrigins se controla con el parametro OrigenWebPermitido:
+      # "*" por defecto (pruebas); en produccion se fija a la URL del sitio web.
       CorsConfiguration:
-        AllowOrigins: ["*"]
+        AllowOrigins: [!Ref OrigenWebPermitido]
         AllowMethods: [GET, POST, OPTIONS]
         AllowHeaders: [content-type, x-api-secret]
         MaxAge: 300
@@ -180,6 +197,7 @@ Resources:
         Variables:
           TABLE_NAME: !Ref TablaSesiones
           SCAN_BASE_URL: !Ref ScanBaseUrl
+          API_SECRET: !Ref SecretoDocente
           DEFAULT_DURATION: !Ref DuracionPorDefecto
           MAX_DURATION: !Ref DuracionMaxima
           TZ_OFFSET_HOURS: "-5"

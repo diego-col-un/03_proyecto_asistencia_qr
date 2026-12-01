@@ -15,6 +15,7 @@
 | 6 | Hosting de las páginas web | CloudFront + S3 vs S3 website | S3 website (acceso público de solo lectura) | CloudFront agrega costo y complejidad que el objetivo de <1 USD/mes no justifica; las páginas son estáticas y públicas | Optimización de costos |
 | 7 | Bucket de artefactos de despliegue | Dentro de CloudFormation vs fuera, gestionado por scripts | Fuera del stack, creado por `deploy.sh` y borrado por `destroy.sh` | `cloudformation package` necesita el bucket **antes** de que exista el stack (problema del huevo y la gallina). Se gestiona con el par simétrico de scripts | Excelencia operativa |
 | 8 | Borrado limpio del bucket web | Vaciado manual documentado vs automático | Custom resource + Lambda que vacía el bucket en `delete-stack` | Cumple el criterio "eliminar el stack sin pasos manuales"; costo ~0 (solo corre en operaciones de CFN) | Excelencia operativa |
+| 9 | Protección del endpoint del docente (`POST /sesiones`) | (a) API key + usage plan; (b) secreto compartido en header; (c) solo throttling | Secreto compartido en el header `x-api-secret`, validado en `crear_sesion` con `secrets.compare_digest` (401 si no coincide) | HTTP API v2 no soporta API keys nativas (habría que migrar a REST API, más caro); el header ya estaba contemplado en la config de CORS. Parámetro `SecretoDocente` con `NoEcho`; vacío = endpoint abierto para pruebas | Seguridad |
 | B-1 | Cómo evitar asistencias duplicadas | (a) Consultar si existe y luego escribir; (b) transacción DynamoDB; (c) validar solo en la página | Clave compuesta `sessionId` + `studentId` y `PutItem` con `attribute_not_exists(sessionId)` | Una sola operación atómica: dos solicitudes simultáneas del mismo estudiante no pueden crear dos filas. La opción (a) deja una ventana de carrera y (b) añade costo y complejidad sin ganancia | Fiabilidad |
 | B-2 | Cómo saber si un QR venció | (a) Confiar en el TTL de DynamoDB; (b) comparar `expiresAt` en el código | Comparar `expiresAt` con la hora del servidor en cada registro (410) | El TTL borra con retraso de hasta horas, así que un QR vencido seguiría registrando asistencia. Es el criterio de aceptación "un QR vencido nunca registra" | Seguridad / Fiabilidad |
 | B-3 | Lectura de la sesión | Lectura eventualmente consistente (por defecto) | Lectura consistente (`ConsistentRead=True`) en `Sesiones` | Evita un 404 falso si el estudiante escanea justo después de crear la sesión. Cuesta el doble de unidades de lectura, un valor despreciable a este volumen | Fiabilidad |
@@ -33,7 +34,7 @@
 | Pilar | ¿Cómo lo cumple nuestro diseño? | Riesgo detectado |
 |---|---|---|
 | Excelencia operativa | Todo es IaC (`iac/main.yaml`); despliegue y teardown con un comando (`deploy.sh` / `destroy.sh`); validación con `cfn-lint` antes de cada PR; scripts de prueba reproducibles (`probar-asistencia.sh`, `prueba_concurrencia.py`); logs con retención de 7 días | El bucket de artefactos y el LogGroup de autovaciado se gestionan por script, no por CFN (documentado abajo); el despliegue depende de credenciales manuales del Learner Lab |
-| Seguridad | QR efímero (expiración corta); validación estricta de entrada en las Lambdas; errores sin detalle interno; expiración verificada en el servidor; escritura condicional contra duplicados; límite de solicitudes por ruta | `LabRole` es permisivo (no hay mínimo privilegio); CORS aún en `*` (pendiente restringir a la URL web); suplantación posible con un código estudiantil ajeno; protección del endpoint del docente pendiente (paso 3 de A) |
+| Seguridad | QR efímero (expiración corta); validación estricta de entrada en las Lambdas; errores sin detalle interno; expiración verificada en el servidor; escritura condicional contra duplicados; límite de solicitudes por ruta; `POST /sesiones` protegido con secreto en header (decisión 9); CORS configurable por parámetro (`OrigenWebPermitido`) | `LabRole` es permisivo (no hay mínimo privilegio); CORS por defecto en `*` (se fija a la URL web al desplegar en producción); suplantación posible con un código estudiantil ajeno |
 | Fiabilidad | DynamoDB on-demand (sin límites de capacidad que agotar); lectura consistente al validar sesiones; escritura condicional sin duplicados bajo concurrencia; servicios administrados; reintentos nativos de API Gateway → Lambda | Sin PITR; sin pruebas automáticas aún para `crear_sesion`; con ráfagas de 100 solicitudes locales hubo latencias altas y, en una corrida, 6 sin respuesta (en la segunda no hubo errores) |
 | Eficiencia de rendimiento | Lambda arm64 (mejor precio/rendimiento); 128 MB basta para la carga; HTTP API (menor latencia que REST); dos operaciones DynamoDB por registro (`GetItem` y `PutItem`) | Cold starts posibles por el patrón de uso intermitente (aceptable para el caso) |
 | Optimización de costos | Todo serverless y bajo demanda; S3 website en vez de CloudFront; sin EC2; logs con retención corta; límite de solicitudes que acota el gasto ante abuso; objetivo <1 USD/mes | Costo por solicitud por calcular y documentar en `costos.md` |
@@ -118,3 +119,35 @@ En el Learner Lab se usa `LabRole`, que es más amplio. El riesgo se acota porqu
   - Mismo estudiante ×100: una sola solicitud con 200 y 99 con 409, en todas las corridas. No hay duplicados.
   - 100 estudiantes distintos: en la segunda corrida, 100 solicitudes con 200 (p50 2684 ms, p95 15779 ms); en la primera, 94 con 200 y 6 sin respuesta.
   - Reportes en `evidencias/concurrencia-*.md`.
+
+## Protección del endpoint del docente (decisión 9)
+
+`POST /sesiones` lo usa solo el docente para generar QR. Sin protección, cualquiera
+podría crear sesiones y generar carga/costo. Se eligió un **secreto compartido en
+header** por encima de API key + usage plan porque:
+
+- HTTP API v2 (API Gateway v2) **no** soporta API keys nativas ni usage plans; eso
+  es exclusivo de REST API (v1), que es más cara y pesada para este caso.
+- El header `x-api-secret` ya estaba permitido en la configuración de CORS, así que
+  no hubo que cambiar el contrato de la API.
+
+**Cómo funciona:**
+
+1. Parámetro de CloudFormation `SecretoDocente` (`NoEcho: true`, nunca va al repo).
+   Se pasa al desplegar: `./scripts/deploy.sh <equipo> SecretoDocente=<valor>`.
+2. Se inyecta como variable de entorno `API_SECRET` en la Lambda `crear_sesion`.
+3. `crear_sesion` lee el header `x-api-secret` (sin distinguir mayúsculas) y lo
+   compara con `secrets.compare_digest` (tiempo constante, no filtra el secreto por
+   diferencias de tiempo de respuesta). Si no coincide, responde `401`.
+4. Si `SecretoDocente` queda vacío, la validación se desactiva (endpoint abierto).
+   Útil para pruebas; en la demo/producción se pasa un secreto real.
+
+La página del docente debe enviar el header `x-api-secret` con el mismo valor. Como
+el secreto viajaría al navegador, esta protección frena el abuso anónimo pero no
+sustituye a una autenticación real (fuera del alcance del curso; ver decisión B-11).
+
+### CORS
+`AllowOrigins` se controla con el parámetro `OrigenWebPermitido`. Por defecto es `"*"`
+para no romper pruebas locales; en producción se fija a la URL del sitio web del
+equipo (output `WebUrlBase`) al desplegar:
+`./scripts/deploy.sh <equipo> OrigenWebPermitido=http://gtn-<equipo>-web-<cuenta>.s3-website-us-east-1.amazonaws.com`
