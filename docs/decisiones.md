@@ -16,6 +16,7 @@
 | 7 | Bucket de artefactos de despliegue | Dentro de CloudFormation vs fuera, gestionado por scripts | Fuera del stack, creado por `deploy.sh` y borrado por `destroy.sh` | `cloudformation package` necesita el bucket **antes** de que exista el stack (problema del huevo y la gallina). Se gestiona con el par simétrico de scripts | Excelencia operativa |
 | 8 | Borrado limpio del bucket web | Vaciado manual documentado vs automático | Custom resource + Lambda que vacía el bucket en `delete-stack` | Cumple el criterio "eliminar el stack sin pasos manuales"; costo ~0 (solo corre en operaciones de CFN) | Excelencia operativa |
 | 9 | Protección del endpoint del docente (`POST /sesiones`) | (a) API key + usage plan; (b) secreto compartido en header; (c) solo throttling | Secreto compartido en el header `x-api-secret`, validado en `crear_sesion` con `secrets.compare_digest` (401 si no coincide) | HTTP API v2 no soporta API keys nativas (habría que migrar a REST API, más caro); el header ya estaba contemplado en la config de CORS. Parámetro `SecretoDocente` con `NoEcho`; vacío = endpoint abierto para pruebas | Seguridad |
+| 10 | URL del estudiante que codifica el QR (`ScanBaseUrl`) | (a) default placeholder fijo; (b) pasar la URL a mano en cada deploy; (c) resolverla sola desde el stack | Si `ScanBaseUrl` va vacío, `crear_sesion` usa la página del estudiante de **este mismo stack** (`!If` sobre la condición `ScanBaseUrlPorDefecto` → `${BucketWeb.WebsiteURL}/estudiante/index.html`) | Resuelve la dependencia circular A↔B dentro del stack: el QR apunta a la página real del estudiante sin pasos manuales. Solo se pasa un valor para un hosting externo | Excelencia operativa |
 | B-1 | Cómo evitar asistencias duplicadas | (a) Consultar si existe y luego escribir; (b) transacción DynamoDB; (c) validar solo en la página | Clave compuesta `sessionId` + `studentId` y `PutItem` con `attribute_not_exists(sessionId)` | Una sola operación atómica: dos solicitudes simultáneas del mismo estudiante no pueden crear dos filas. La opción (a) deja una ventana de carrera y (b) añade costo y complejidad sin ganancia | Fiabilidad |
 | B-2 | Cómo saber si un QR venció | (a) Confiar en el TTL de DynamoDB; (b) comparar `expiresAt` en el código | Comparar `expiresAt` con la hora del servidor en cada registro (410) | El TTL borra con retraso de hasta horas, así que un QR vencido seguiría registrando asistencia. Es el criterio de aceptación "un QR vencido nunca registra" | Seguridad / Fiabilidad |
 | B-3 | Lectura de la sesión | Lectura eventualmente consistente (por defecto) | Lectura consistente (`ConsistentRead=True`) en `Sesiones` | Evita un 404 falso si el estudiante escanea justo después de crear la sesión. Cuesta el doble de unidades de lectura, un valor despreciable a este volumen | Fiabilidad |
@@ -151,3 +152,25 @@ sustituye a una autenticación real (fuera del alcance del curso; ver decisión 
 para no romper pruebas locales; en producción se fija a la URL del sitio web del
 equipo (output `WebUrlBase`) al desplegar:
 `./scripts/deploy.sh <equipo> OrigenWebPermitido=http://gtn-<equipo>-web-<cuenta>.s3-website-us-east-1.amazonaws.com`
+
+## Integración del QR con la página del estudiante (decisión 10)
+
+El QR que genera el docente codifica `<ScanBaseUrl>?s=<sessionId>` y debe abrir la
+página del estudiante. Esa página (de B) vive en el **mismo bucket web** que crea A,
+pero su URL solo existe tras desplegar el stack (depende del nombre del equipo y de
+la cuenta). Para no dejar un placeholder ni exigir pasos manuales:
+
+- El parámetro `ScanBaseUrl` va **vacío por defecto**.
+- Una condición (`ScanBaseUrlPorDefecto`) detecta ese caso e inyecta en la Lambda
+  `crear_sesion` la URL del estudiante de este stack:
+  `${BucketWeb.WebsiteURL}/estudiante/index.html`.
+- Si se pasa un valor (hosting externo), se usa ese en su lugar.
+
+Verificado en AWS (flujo completo): el docente genera un QR → el `scanUrl` apunta a
+la página real del estudiante del stack (HTTP 200) → con ese `sessionId` el estudiante
+registra asistencia (200) y un segundo intento da 409. Todo sin configuración manual.
+
+> **Nota para B:** se renombró `app/web/estudiante/Index.html` a `index.html`
+> (minúscula). S3 website distingue mayúsculas y sirve `index.html` como documento
+> índice; con `Index.html` la URL estándar daba 404 y la página no era alcanzable
+> desde el QR. El nombre en minúscula es la convención de las tres páginas.
