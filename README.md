@@ -21,9 +21,12 @@ Estudiante → escanea QR → página web (S3) → API Gateway → Lambda regist
 EventBridge (diario) → Lambda generar-reporte → lee Asistencias → HTML en S3
 ```
 
-Componentes: **API Gateway (HTTP API v2)** · **Lambda** (Python 3.12, arm64, 128 MB) · **DynamoDB** (PAY_PER_REQUEST) · **S3** (páginas web y reportes) · todo definido en **CloudFormation** (`iac/main.yaml`).
+Componentes: **API Gateway (HTTP API v2)** · **Lambda** (Python 3.12, arm64, 128 MB) · **DynamoDB** (PAY_PER_REQUEST) · **S3** (páginas web y reportes) · **EventBridge** (reporte diario) · todo definido en **CloudFormation** (`iac/main.yaml`).
 
-[Diagrama en `docs/arquitectura.png` — exporta tu diagrama y referéncialo aquí]
+![Arquitectura del sistema](docs/arquitectura.png)
+
+> El diagrama se genera desde `docs/arquitectura.mmd` (Mermaid). Para regenerarlo:
+> `npx -y @mermaid-js/mermaid-cli -i docs/arquitectura.mmd -o docs/arquitectura.png -b white -s 2`
 
 ## 🔑 Decisiones (resumen — la tabla completa en `docs/decisiones.md`)
 

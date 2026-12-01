@@ -1,0 +1,61 @@
+flowchart TB
+    subgraph actores[" "]
+        direction LR
+        DOC([Docente]):::actor
+        EST([Estudiante]):::actor
+        COORD([Coordinacion]):::actor
+    end
+
+    subgraph s3web["S3 - sitio web estatico (publico, solo lectura)"]
+        PDOC[/"docente/index.html<br/>genera QR"/]:::web
+        PEST[/"estudiante/index.html<br/>registra asistencia"/]:::web
+        PREP[/"reportes/index.html<br/>consulta reportes"/]:::web
+    end
+
+    API{{"API Gateway HTTP API v2<br/>stage default - throttling - CORS"}}:::api
+
+    subgraph lambdas["AWS Lambda - Python 3.12 - arm64 - 128 MB"]
+        LCS["crear-sesion<br/>(QR SVG con segno)"]:::lambda
+        LRA["registrar-asistencia"]:::lambda
+        LGR["generar-reporte"]:::lambda
+    end
+
+    subgraph datos["Almacenamiento"]
+        TSES[("DynamoDB<br/>sesiones<br/>TTL expiresAt")]:::db
+        TASI[("DynamoDB<br/>asistencias<br/>GSI curso-fecha")]:::db
+        BREP[["S3 reportes<br/>(privado - URL prefirmada)"]]:::bucket
+    end
+
+    EVB["EventBridge<br/>regla diaria"]:::event
+
+    %% HU-01 Docente
+    DOC -->|abre| PDOC
+    PDOC -->|"POST /sesiones<br/>x-api-secret"| API
+    API --> LCS
+    LCS -->|guarda sesion| TSES
+    LCS -.->|devuelve QR + scanUrl| PDOC
+
+    %% HU-02 Estudiante
+    DOC -.->|muestra QR| EST
+    EST -->|escanea QR y abre| PEST
+    PEST -->|"POST /asistencias"| API
+    API --> LRA
+    LRA -->|valida sesion / expiracion| TSES
+    LRA -->|escribe asistencia| TASI
+
+    %% HU-03 Reportes
+    COORD -->|abre| PREP
+    PREP -->|"GET /reportes"| API
+    API --> LGR
+    EVB -->|dispara diario| LGR
+    LGR -->|lee por GSI| TASI
+    LGR -->|escribe HTML| BREP
+    LGR -.->|URL prefirmada| PREP
+
+    classDef actor fill:#1f5fd1,stroke:#14387a,color:#fff
+    classDef web fill:#e3ecfb,stroke:#1f5fd1,color:#14387a
+    classDef api fill:#fff1d6,stroke:#8a5a00,color:#5a3b00
+    classDef lambda fill:#ffe8d6,stroke:#c85a1b,color:#7a3410
+    classDef db fill:#e3f5ea,stroke:#0f7b3f,color:#0a4a26
+    classDef bucket fill:#e3f5ea,stroke:#0f7b3f,color:#0a4a26
+    classDef event fill:#f0e3fb,stroke:#7a3fb0,color:#4a2470
