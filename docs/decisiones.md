@@ -1,0 +1,120 @@
+# Decisiones de arquitectura (Nota 2)
+
+> Documento compartido. Las decisiones con prefijo numérico (1-8) son de A
+> (infraestructura base, sesiones/QR, hosting y despliegue); las `B-*` son de B
+> (registro de asistencia). Reconstruido tras resolver el conflicto de merge
+> entre `feature/a-web-hosting-s3` y `feature/b-docs-decisiones`.
+
+| # | Decisión | Alternativas | Elegida | Por qué | Pilar asociado |
+|---|---|---|---|---|---|
+| 1 | Tipo de API | REST API vs HTTP API | HTTP API (API Gateway v2) | Menor costo y latencia; suficiente para este caso (no se necesitan API keys nativas ni WAF) | Optimización de costos |
+| 2 | Cómputo | EC2 / contenedores vs Lambda | Lambda (Python 3.12, arm64, 128 MB) | Sin servidores; costo proporcional al uso; las clases son 2 días/semana | Optimización de costos, Sostenibilidad |
+| 3 | Rol IAM de las Lambdas | Rol por Lambda (mínimo privilegio) vs rol compartido existente | `LabRole` (parámetro `NombreRolLambda`) | AWS Academy Learner Lab no permite crear roles IAM. Es una limitación del entorno, no una elección de diseño (ver riesgo abajo) | Seguridad |
+| 4 | Generación del QR | Servicio/API externa vs librería local | `segno` (Python puro) empaquetado en el zip | El QR se genera dentro de la app, sin dependencias externas ni costo adicional | Seguridad, Optimización de costos |
+| 5 | Facturación DynamoDB | Aprovisionada vs bajo demanda | PAY_PER_REQUEST (on-demand) | Tráfico intermitente y bajo; se paga solo por request | Optimización de costos |
+| 6 | Hosting de las páginas web | CloudFront + S3 vs S3 website | S3 website (acceso público de solo lectura) | CloudFront agrega costo y complejidad que el objetivo de <1 USD/mes no justifica; las páginas son estáticas y públicas | Optimización de costos |
+| 7 | Bucket de artefactos de despliegue | Dentro de CloudFormation vs fuera, gestionado por scripts | Fuera del stack, creado por `deploy.sh` y borrado por `destroy.sh` | `cloudformation package` necesita el bucket **antes** de que exista el stack (problema del huevo y la gallina). Se gestiona con el par simétrico de scripts | Excelencia operativa |
+| 8 | Borrado limpio del bucket web | Vaciado manual documentado vs automático | Custom resource + Lambda que vacía el bucket en `delete-stack` | Cumple el criterio "eliminar el stack sin pasos manuales"; costo ~0 (solo corre en operaciones de CFN) | Excelencia operativa |
+| B-1 | Cómo evitar asistencias duplicadas | (a) Consultar si existe y luego escribir; (b) transacción DynamoDB; (c) validar solo en la página | Clave compuesta `sessionId` + `studentId` y `PutItem` con `attribute_not_exists(sessionId)` | Una sola operación atómica: dos solicitudes simultáneas del mismo estudiante no pueden crear dos filas. La opción (a) deja una ventana de carrera y (b) añade costo y complejidad sin ganancia | Fiabilidad |
+| B-2 | Cómo saber si un QR venció | (a) Confiar en el TTL de DynamoDB; (b) comparar `expiresAt` en el código | Comparar `expiresAt` con la hora del servidor en cada registro (410) | El TTL borra con retraso de hasta horas, así que un QR vencido seguiría registrando asistencia. Es el criterio de aceptación "un QR vencido nunca registra" | Seguridad / Fiabilidad |
+| B-3 | Lectura de la sesión | Lectura eventualmente consistente (por defecto) | Lectura consistente (`ConsistentRead=True`) en `Sesiones` | Evita un 404 falso si el estudiante escanea justo después de crear la sesión. Cuesta el doble de unidades de lectura, un valor despreciable a este volumen | Fiabilidad |
+| B-4 | Modo de capacidad de `Asistencias` | Capacidad aprovisionada | On-demand (`PAY_PER_REQUEST`) | El uso son ráfagas de unos minutos dos días a la semana; se paga por solicitud y no hay capacidad ociosa (HU-04) | Optimización de costos |
+| B-5 | Copias de seguridad de `Asistencias` | PITR activado | Sin PITR | Decisión de costo. **Riesgo aceptado:** no hay recuperación a un instante dado ante borrado o corrupción. En producción real se activaría | Optimización de costos (a cambio de Fiabilidad) |
+| B-6 | Índice para el reporte | Índice con solo claves o con atributos elegidos; consulta con `Scan` | `curso-fecha-index` (PK `courseId`, SK `date`) con proyección `ALL` | C consulta por curso y fecha sin recorrer la tabla. Los ítems son diminutos, así que proyectar todo cuesta poco y evita lecturas adicionales a la tabla base. Pendiente confirmar con C | Eficiencia de rendimiento |
+| B-7 | Cómputo de la Lambda | x86; mayor memoria; empaquetar dependencias | Python 3.12, arm64, 128 MB, código en línea (solo `boto3`, ya incluido en el runtime) | Menor costo por ejecución y despliegue sin paso de empaquetado para esta función | Optimización de costos / Sostenibilidad |
+| B-8 | Límite de solicitudes en la API | Un único límite global (5 req/s, ráfaga 10) | Límite propio para `POST /asistencias`: 50 req/s, ráfaga 100 (parámetros de CloudFormation) | Toda la clase escanea casi a la vez; el límite global rechazaría con 429 a estudiantes legítimos. Sigue acotando abuso y gasto | Fiabilidad / Optimización de costos |
+| B-9 | Rol IAM de la Lambda | Rol propio de mínimo privilegio | `LabRole` existente (parámetro `NombreRolLambda`) | AWS Academy Learner Lab no permite crear roles. **Limitación del entorno**; ver política mínima abajo | Seguridad |
+| B-10 | Validación y respuestas de error | Aceptar cualquier entrada; devolver detalle del error interno | `sessionId` con formato de token, `studentId` numérico de 6 a 12 dígitos; 400 para entrada inválida y 500 genérico sin detalles | Reduce abuso y no filtra información interna. Se añade el 400 al contrato original (200/404/410/409) | Seguridad |
+| B-11 | Identidad del estudiante | Lista de matriculados; autenticación (p. ej. Cognito) | Solo el código estudiantil, sin autenticación | El alcance del curso no exige autenticación fuerte. **Limitación documentada:** un estudiante puede registrar el código de otro | Seguridad |
+| B-12 | Configuración de la página del estudiante | URL de la API escrita en el código; URL recibida por parámetro de la dirección | Archivo `config.js` aparte, que completa quien despliega | Separa código y entorno. Se descartó recibir la API por parámetro porque permitiría armar enlaces que envíen los datos a otro servidor. El hosting final (S3 estático) está pendiente de acordar con A | Excelencia operativa / Seguridad |
+
+**Revisión 6 pilares Well-Architected:**
+
+| Pilar | ¿Cómo lo cumple nuestro diseño? | Riesgo detectado |
+|---|---|---|
+| Excelencia operativa | Todo es IaC (`iac/main.yaml`); despliegue y teardown con un comando (`deploy.sh` / `destroy.sh`); validación con `cfn-lint` antes de cada PR; scripts de prueba reproducibles (`probar-asistencia.sh`, `prueba_concurrencia.py`); logs con retención de 7 días | El bucket de artefactos y el LogGroup de autovaciado se gestionan por script, no por CFN (documentado abajo); el despliegue depende de credenciales manuales del Learner Lab |
+| Seguridad | QR efímero (expiración corta); validación estricta de entrada en las Lambdas; errores sin detalle interno; expiración verificada en el servidor; escritura condicional contra duplicados; límite de solicitudes por ruta | `LabRole` es permisivo (no hay mínimo privilegio); CORS aún en `*` (pendiente restringir a la URL web); suplantación posible con un código estudiantil ajeno; protección del endpoint del docente pendiente (paso 3 de A) |
+| Fiabilidad | DynamoDB on-demand (sin límites de capacidad que agotar); lectura consistente al validar sesiones; escritura condicional sin duplicados bajo concurrencia; servicios administrados; reintentos nativos de API Gateway → Lambda | Sin PITR; sin pruebas automáticas aún para `crear_sesion`; con ráfagas de 100 solicitudes locales hubo latencias altas y, en una corrida, 6 sin respuesta (en la segunda no hubo errores) |
+| Eficiencia de rendimiento | Lambda arm64 (mejor precio/rendimiento); 128 MB basta para la carga; HTTP API (menor latencia que REST); dos operaciones DynamoDB por registro (`GetItem` y `PutItem`) | Cold starts posibles por el patrón de uso intermitente (aceptable para el caso) |
+| Optimización de costos | Todo serverless y bajo demanda; S3 website en vez de CloudFront; sin EC2; logs con retención corta; límite de solicitudes que acota el gasto ante abuso; objetivo <1 USD/mes | Costo por solicitud por calcular y documentar en `costos.md` |
+| Sostenibilidad | arm64 (Graviton, más eficiente); recursos que solo consumen al usarse; clases 2 días/semana sin infraestructura ociosa; retención corta de logs | Los datos de prueba se acumulan en `Asistencias`; hay que borrar el stack al terminar el trabajo (`destroy.sh`) |
+
+## Tabla Sesiones: expiración del QR
+
+La tabla `Sesiones` usa DynamoDB en modo on-demand y TTL sobre el atributo
+`expiresAt` (epoch en segundos).
+
+**Importante:** el TTL de DynamoDB elimina los ítems con retraso (puede tardar
+horas después de `expiresAt`). Por eso un registro vencido puede seguir existiendo
+en la tabla.
+
+Regla para quien valide el token (Lambda `registrar-asistencia`):
+no basta con comprobar que el `sessionId` existe. Siempre hay que comparar
+`expiresAt` con la hora actual (`int(time.time())`):
+
+- el `sessionId` no existe → 404
+- existe pero `expiresAt <= ahora` → 410 (QR expirado)
+
+## Despliegue y borrado limpio del stack (decisiones 7 y 8)
+
+El criterio de aceptación pide que el stack se despliegue y se elimine **sin
+pasos manuales**. Hay dos recursos que no pueden vivir dentro de CloudFormation
+y se gestionan con los scripts `deploy.sh` / `destroy.sh`:
+
+### Bucket de artefactos (fuera del stack)
+`aws cloudformation package` sube el código empaquetado de las Lambdas a un
+bucket S3 **antes** de crear el stack. Ese bucket no puede ser parte del stack
+que lo necesita para desplegarse (problema del huevo y la gallina). Por eso:
+
+- `deploy.sh` lo crea si no existe (`gtn-<equipo>-artifacts-<cuenta>`).
+- `destroy.sh` lo vacía y lo borra al final del teardown.
+
+### Bucket web: autovaciado en el borrado
+CloudFormation no borra un bucket S3 que contenga objetos (falla con
+`BucketNotEmpty`). Como el bucket web se puebla con `aws s3 sync`, se añadió un
+**custom resource** (`VaciarBucketWeb`) respaldado por una Lambda que vacía el
+bucket cuando el stack se borra. Así `delete-stack` limpia todo solo. La Lambda
+usa el módulo `cfnresponse` (disponible automáticamente al usar `Code: ZipFile`
+inline) y su costo es despreciable: solo se ejecuta en operaciones de
+CloudFormation, no en el uso normal de la app.
+
+### Hallazgo: LogGroup huérfano de la Lambda de autovaciado
+La Lambda de autovaciado **escribe logs mientras el stack se está borrando**.
+AWS Lambda recrea su LogGroup justo después de que CloudFormation lo elimina, lo
+que deja un LogGroup huérfano. Si ese LogGroup se declara en la plantilla, el
+siguiente `deploy` falla en la validación temprana
+(`AWS::EarlyValidation::ResourceExistenceCheck`: "el recurso ya existe").
+
+**Solución adoptada** (verificada con un ciclo real deploy → destroy → redeploy
+en AWS): no declarar el LogGroup de esa Lambda en CloudFormation (dejar que
+Lambda lo gestione) y borrarlo en `destroy.sh`. Los LogGroups de
+`crear-sesion` y `registrar-asistencia` sí se gestionan en la plantilla, porque
+esas Lambdas no se ejecutan durante el borrado y no recrean nada.
+
+> Limitación conocida: el `destroy.sh` espera unos segundos (`sleep`) antes de
+> borrar ese LogGroup para atajar la condición de carrera con la escritura de la
+> Lambda. No está garantizado al 100%; si reaparece, es un residuo inofensivo
+> (no rompe el redeploy ni tiene costo relevante).
+
+## Riesgo documentado: rol `LabRole` (decisiones 3 y B-9)
+
+El acuerdo del equipo pide mínimo privilegio (un rol por Lambda). En AWS Academy
+Learner Lab **no se pueden crear roles IAM**, así que todas las Lambdas usan el
+rol compartido `LabRole`, que es permisivo. Es una limitación del entorno, no
+una elección de diseño. Si el entorno final permite crear roles, se debe migrar
+a un rol por Lambda con permisos acotados a sus tablas y buckets.
+
+### Política IAM mínima (referencia, no aplicada en el Learner Lab)
+Es la política que tendría el rol propio de `registrar-asistencia` fuera del Learner Lab:
+- `dynamodb:GetItem` solo sobre la tabla `Sesiones`.
+- `dynamodb:PutItem` solo sobre la tabla `Asistencias`.
+- `logs:CreateLogStream` y `logs:PutLogEvents` solo sobre el grupo de logs de la función.
+
+En el Learner Lab se usa `LabRole`, que es más amplio. El riesgo se acota porque el código solo ejecuta esas dos operaciones.
+
+## Pruebas realizadas (insumo para el informe)
+- Casos funcionales (`scripts/probar-asistencia.sh`): 200, 409, 404, 410 y 400, todos con el resultado esperado en AWS real (captura en `evidencias/`).
+- Concurrencia (`scripts/prueba_concurrencia.py`, 100 solicitudes simultáneas por escenario):
+  - Mismo estudiante ×100: una sola solicitud con 200 y 99 con 409, en todas las corridas. No hay duplicados.
+  - 100 estudiantes distintos: en la segunda corrida, 100 solicitudes con 200 (p50 2684 ms, p95 15779 ms); en la primera, 94 con 200 y 6 sin respuesta.
+  - Reportes en `evidencias/concurrencia-*.md`.
