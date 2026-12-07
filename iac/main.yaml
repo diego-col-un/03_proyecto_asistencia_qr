@@ -25,10 +25,12 @@ Parameters:
       pueden crear roles, se usa LabRole.
   ScanBaseUrl:
     Type: String
-    Default: "https://example.com/estudiante/index.html"
+    Default: ""
     Description: >
-      URL de la pagina del estudiante (la define B). El QR codifica
-      <ScanBaseUrl>?s=<sessionId>.
+      URL de la pagina del estudiante que codifica el QR (<ScanBaseUrl>?s=<sessionId>).
+      Si se deja vacio (por defecto), se usa automaticamente la pagina del
+      estudiante de ESTE stack (output WebUrlEstudiante), que vive en el mismo
+      bucket web. Solo se pasa un valor para apuntar a un hosting externo.
   DuracionPorDefecto:
     Type: Number
     Default: 180
@@ -101,6 +103,9 @@ Conditions:
   CrearPresupuesto: !And
     - !Equals [!Ref HabilitarPresupuesto, "true"]
     - !Not [!Equals [!Ref EmailResponsable, ""]]
+  # Si no se pasa ScanBaseUrl, el QR apunta a la pagina del estudiante de este
+  # mismo stack (se resuelve con el bucket web en SCAN_BASE_URL de crear_sesion).
+  ScanBaseUrlPorDefecto: !Equals [!Ref ScanBaseUrl, ""]
 
 Resources:
   # ===========================================================================
@@ -196,7 +201,11 @@ Resources:
       Environment:
         Variables:
           TABLE_NAME: !Ref TablaSesiones
-          SCAN_BASE_URL: !Ref ScanBaseUrl
+          # Si ScanBaseUrl va vacio, se usa la pagina del estudiante de este stack.
+          SCAN_BASE_URL: !If
+            - ScanBaseUrlPorDefecto
+            - !Sub "${BucketWeb.WebsiteURL}/estudiante/index.html"
+            - !Ref ScanBaseUrl
           API_SECRET: !Ref SecretoDocente
           DEFAULT_DURATION: !Ref DuracionPorDefecto
           MAX_DURATION: !Ref DuracionMaxima
