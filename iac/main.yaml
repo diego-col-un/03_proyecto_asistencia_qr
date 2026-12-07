@@ -95,13 +95,36 @@ Parameters:
     Type: String
     Default: ""
     Description: >
-      Correo que recibe la alerta de presupuesto (80% y 100% de 1 USD). No se
-      incluye ningun correo real en el repositorio; se pasa al desplegar.
+      Correo que recibe las alertas por correo (presupuesto y, si se habilita,
+      inasistencias). No se incluye ningun correo real en el repositorio; se
+      pasa al desplegar.
+  # --- Reto extra (Integrante A): alerta de inasistencias por SNS ---
+  HabilitarAlertasSNS:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >
+      Crea el topic SNS y la suscripcion por correo para alertar inasistencias.
+      Desactivado por defecto: requiere un EmailResponsable y confirmar la
+      suscripcion desde el correo. SNS esta dentro de la capa gratuita.
+  UmbralInasistencia:
+    Type: Number
+    Default: 50
+    MinValue: 1
+    MaxValue: 100
+    Description: >
+      Porcentaje de inasistencia (sobre las clases ya dadas) a partir del cual
+      un estudiante entra en la alerta semanal a coordinacion. Ej.: 50 = alerta
+      a quienes faltaron a la mitad o mas de las sesiones realizadas.
 
 Conditions:
   # El Budget solo se crea si se pide explicitamente Y hay un correo.
   CrearPresupuesto: !And
     - !Equals [!Ref HabilitarPresupuesto, "true"]
+    - !Not [!Equals [!Ref EmailResponsable, ""]]
+  # La suscripcion SNS por correo solo se crea si se habilita Y hay correo.
+  CrearAlertasSNS: !And
+    - !Equals [!Ref HabilitarAlertasSNS, "true"]
     - !Not [!Equals [!Ref EmailResponsable, ""]]
   # Si no se pasa ScanBaseUrl, el QR apunta a la pagina del estudiante de este
   # mismo stack (se resuelve con el bucket web en SCAN_BASE_URL de crear_sesion).
@@ -660,6 +683,10 @@ Resources:
           PREFIJO_REPORTES: reportes
           URL_EXPIRA_SEG: !Ref UrlExpiraSegundos
           ZONA_HORARIA: America/Bogota
+          # Reto extra (A): alerta de inasistencias
+          BUCKET_MATRICULADOS: !Ref BucketMatriculados
+          TOPIC_INASISTENCIAS_ARN: !Ref TopicInasistencias
+          UMBRAL_INASISTENCIA: !Ref UmbralInasistencia
       Tags:
         - {Key: Curso, Value: GTN-2026-2}
         - {Key: Equipo, Value: !Ref NombreEquipo}
@@ -710,6 +737,123 @@ Resources:
       FunctionName: !Ref FuncionGenerarReporte
       Principal: events.amazonaws.com
       SourceArn: !GetAtt ReglaReporteDiario.Arn
+
+  # ===========================================================================
+  # RETO EXTRA (dueno: A): alerta semanal de inasistencias por SNS
+  # Coordinacion sube la lista de matriculados por curso a un bucket S3; una
+  # regla semanal invoca generar-reporte en modo "alerta", que calcula el % de
+  # inasistencia de cada estudiante sobre las clases ya dadas y publica en un
+  # topic SNS la lista de quienes superan el umbral. El correo llega a
+  # coordinacion, que avisa a cada estudiante.
+  # ===========================================================================
+
+  # Bucket privado con la lista de matriculados: matriculados/<courseId>.json
+  BucketMatriculados:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "gtn-${NombreEquipo}-matriculados-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      Tags:
+        - {Key: Curso, Value: GTN-2026-2}
+        - {Key: Equipo, Value: !Ref NombreEquipo}
+        - {Key: Proyecto, Value: asistencia-qr}
+        - {Key: Ambiente, Value: !Ref Ambiente}
+
+  # Vacia el bucket de matriculados al borrar el stack (mismo patron y nota que
+  # FuncionVaciarBucketWeb: su LogGroup no se declara en CFN a proposito).
+  FuncionVaciarBucketMatriculados:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "gtn-${NombreEquipo}-vaciar-bucket-matriculados"
+      Runtime: python3.12
+      Architectures: [arm64]
+      MemorySize: 128
+      Timeout: 120
+      Handler: index.handler
+      Role: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${NombreRolLambda}"
+      Environment:
+        Variables:
+          BUCKET: !Ref BucketMatriculados
+      Tags:
+        - {Key: Curso, Value: GTN-2026-2}
+        - {Key: Equipo, Value: !Ref NombreEquipo}
+        - {Key: Proyecto, Value: asistencia-qr}
+        - {Key: Ambiente, Value: !Ref Ambiente}
+      Code:
+        ZipFile: |
+          import os
+          import boto3
+          import cfnresponse
+
+          s3 = boto3.resource("s3")
+
+          def handler(event, context):
+              try:
+                  if event["RequestType"] == "Delete":
+                      bucket = s3.Bucket(os.environ["BUCKET"])
+                      bucket.object_versions.delete()
+                      bucket.objects.all().delete()
+                  cfnresponse.send(event, context, cfnresponse.SUCCESS, {})
+              except Exception as exc:  # noqa: BLE001
+                  print(f"ERROR al vaciar el bucket: {type(exc).__name__}: {exc}")
+                  estado = cfnresponse.SUCCESS if event.get("RequestType") == "Delete" else cfnresponse.FAILED
+                  cfnresponse.send(event, context, estado, {})
+
+  VaciarBucketMatriculados:
+    Type: AWS::CloudFormation::CustomResource
+    DependsOn: BucketMatriculados
+    Properties:
+      ServiceToken: !GetAtt FuncionVaciarBucketMatriculados.Arn
+
+  # Topic de alertas. Siempre se crea (es gratis); la suscripcion por correo es
+  # condicional porque exige un correo y su confirmacion manual.
+  TopicInasistencias:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "gtn-${NombreEquipo}-inasistencias"
+      DisplayName: "Alertas de inasistencia"
+      Tags:
+        - {Key: Curso, Value: GTN-2026-2}
+        - {Key: Equipo, Value: !Ref NombreEquipo}
+        - {Key: Proyecto, Value: asistencia-qr}
+        - {Key: Ambiente, Value: !Ref Ambiente}
+
+  SuscripcionInasistencias:
+    Type: AWS::SNS::Subscription
+    Condition: CrearAlertasSNS
+    Properties:
+      TopicArn: !Ref TopicInasistencias
+      Protocol: email
+      Endpoint: !Ref EmailResponsable
+
+  # Regla semanal: lunes 12:00 UTC = 07:00 Colombia. La Lambda recibe el detail
+  # con "modo": "alerta-inasistencias" para distinguirla del reporte diario.
+  ReglaAlertaInasistencias:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "gtn-${NombreEquipo}-alerta-inasistencias"
+      Description: Evalua inasistencias acumuladas y alerta a coordinacion (semanal)
+      ScheduleExpression: "cron(0 12 ? * MON *)"
+      State: ENABLED
+      Targets:
+        - Id: alerta-inasistencias
+          Arn: !GetAtt FuncionGenerarReporte.Arn
+          Input: '{"modo":"alerta-inasistencias"}'
+
+  PermisoEventBridgeAlertaInasistencias:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref FuncionGenerarReporte
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ReglaAlertaInasistencias.Arn
 
   # --- Presupuesto (HU-04). Condicional: AWS Academy suele bloquear Budgets. ---
   PresupuestoMensual:
@@ -785,3 +929,13 @@ Outputs:
   WebUrlReportes:
     Description: URL de la pagina de coordinacion (consulta de reportes)
     Value: !Sub "${BucketWeb.WebsiteURL}/reportes/index.html"
+  # --- Outputs del reto extra (A): alerta de inasistencias ---
+  BucketMatriculadosNombre:
+    Description: >
+      Bucket donde coordinacion sube la lista de matriculados por curso
+      (matriculados/<courseId>.json). Ej. de carga:
+      aws s3 cp GC-101.json s3://<bucket>/matriculados/GC-101.json
+    Value: !Ref BucketMatriculados
+  TopicInasistenciasArn:
+    Description: ARN del topic SNS de alertas de inasistencia
+    Value: !Ref TopicInasistencias

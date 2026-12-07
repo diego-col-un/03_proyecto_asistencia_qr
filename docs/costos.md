@@ -25,5 +25,20 @@ arm64 128–256 MB, HTTP API (más barata que REST), logs con retención de 7 d�
 ciclo de vida de S3 que expira los reportes a 30 días, regla EventBridge
 programada (sin costo).
 
+### Reto extra (alerta de inasistencias por SNS) — impacto en costo
+
+Impacto **despreciable**, no altera el cumplimiento del objetivo:
+
+- **EventBridge** (regla semanal adicional): las reglas programadas no se
+  facturan → 0 USD.
+- **SNS** por correo: los primeros 1 000 correos/mes son gratis; el escenario
+  esperado son ~40 correos/mes (10 cursos × 4 semanas) → 0 USD efectivo.
+- **S3** (lista de matriculados): un objeto pequeño por curso + una lectura
+  semanal → céntimos despreciables.
+- **DynamoDB**: una Query por curso por semana sobre el GSI → despreciable.
+
+El reto se mantiene dentro de la capa gratuita; el total del sistema sigue
+en ~0,01 USD/mes en el uso esperado.
+
 > Costo **real** aún no medido: requiere un despliegue y lectura de CloudWatch.
 > Ver mediciones pendientes en `docs/estimacion-costos.md` §6.
