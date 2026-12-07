@@ -35,6 +35,11 @@ PREFIJO_REPORTES = os.environ.get("PREFIJO_REPORTES", "reportes")
 URL_EXPIRA_SEG = int(os.environ.get("URL_EXPIRA_SEG", "300"))
 ZONA_HORARIA = os.environ.get("ZONA_HORARIA", "America/Bogota")
 
+# --- Reto extra (Integrante A): alerta de inasistencias por SNS ---
+BUCKET_MATRICULADOS = os.environ.get("BUCKET_MATRICULADOS", "")
+TOPIC_INASISTENCIAS_ARN = os.environ.get("TOPIC_INASISTENCIAS_ARN", "")
+UMBRAL_INASISTENCIA = int(os.environ.get("UMBRAL_INASISTENCIA", "50"))
+
 NOMBRE_SISTEMA = "Sistema de asistencia con QR"
 
 # courseId: igual criterio que la Lambda de A (2 a 20 car.: letras, numeros, - o _).
@@ -44,6 +49,7 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 _dynamodb = None
 _s3 = None
+_sns = None
 
 
 # ---------------------------------------------------------------------------
@@ -62,6 +68,13 @@ def _get_s3():
         # SigV4 explicito: las URL prefirmadas lo requieren en varias regiones.
         _s3 = boto3.client("s3", config=Config(signature_version="s3v4"))
     return _s3
+
+
+def _get_sns():
+    global _sns
+    if _sns is None:
+        _sns = boto3.client("sns")
+    return _sns
 
 
 # ---------------------------------------------------------------------------
@@ -485,6 +498,203 @@ def procesar_evento_programado(event):
     return {"date": date, "cursos": generados, "total": len(generados)}
 
 
+# ===========================================================================
+# RETO EXTRA (Integrante A): alerta semanal de inasistencias por SNS
+# ===========================================================================
+def leer_matriculados(course_id):
+    """Lee matriculados/<courseId>.json del bucket de matriculados.
+
+    Formato esperado del objeto (JSON):
+        {"courseId": "GC-101", "estudiantes": ["1000000001", "1000000002"]}
+    Tambien se acepta una lista simple: ["1000000001", "1000000002"].
+
+    Devuelve una lista de studentId (str) o None si no hay lista para el curso
+    (sin lista no se puede calcular inasistencia: no se inventan estudiantes).
+    """
+    if not BUCKET_MATRICULADOS:
+        return None
+    clave = f"matriculados/{course_id}.json"
+    try:
+        obj = _get_s3().get_object(Bucket=BUCKET_MATRICULADOS, Key=clave)
+        datos = json.loads(obj["Body"].read().decode("utf-8"))
+    except ClientError as exc:
+        codigo = exc.response.get("Error", {}).get("Code")
+        if codigo in ("NoSuchKey", "404", "NotFound"):
+            return None  # el curso no tiene lista cargada
+        raise
+    except (ValueError, KeyError):
+        print(f"ERROR: matriculados de {course_id} con formato invalido")
+        return None
+
+    if isinstance(datos, dict):
+        estudiantes = datos.get("estudiantes", [])
+    elif isinstance(datos, list):
+        estudiantes = datos
+    else:
+        return None
+    # Solo studentId validos (numericos 6-12), sin duplicados.
+    validos = {str(e).strip() for e in estudiantes if re.match(r"^[0-9]{6,12}$", str(e).strip())}
+    return sorted(validos) if validos else None
+
+
+def consultar_asistencias_curso(course_id):
+    """Todas las asistencias del curso en el histórico (todas las fechas).
+
+    Query al GSI solo por courseId (HASH); devuelve asistencias de todas las
+    sesiones/fechas. Pagina completo. Base para contar clases dadas y faltas.
+    """
+    cliente = _get_dynamodb()
+    items = []
+    start_key = None
+    while True:
+        kwargs = {
+            "TableName": TABLA_ASISTENCIAS,
+            "IndexName": INDICE_CURSO_FECHA,
+            "KeyConditionExpression": "courseId = :c",
+            "ExpressionAttributeValues": {":c": {"S": course_id}},
+        }
+        if start_key:
+            kwargs["ExclusiveStartKey"] = start_key
+        respuesta = cliente.query(**kwargs)
+        for item in respuesta.get("Items", []):
+            items.append(_desempaquetar(item))
+        start_key = respuesta.get("LastEvaluatedKey")
+        if not start_key:
+            break
+    return items
+
+
+def calcular_inasistencias(course_id, umbral):
+    """Calcula los estudiantes de un curso con % de inasistencia >= umbral.
+
+    Clases dadas = numero de sessionId distintos del curso en el histórico
+    (una sesion deja rastro si al menos un estudiante escaneo). Faltas de un
+    estudiante = clases_dadas - sesiones a las que asistio.
+
+    Devuelve dict con: clases_dadas, umbral, y lista 'en_riesgo' de
+    {studentId, asistio, falto, pct_inasistencia}. Si no hay matriculados o no
+    hay clases dadas, devuelve None (no hay con que calcular).
+    """
+    matriculados = leer_matriculados(course_id)
+    if not matriculados:
+        return None
+
+    registros = consultar_asistencias_curso(course_id)
+    sesiones = {r.get("sessionId") for r in registros if r.get("sessionId")}
+    clases_dadas = len(sesiones)
+    if clases_dadas == 0:
+        return None
+
+    # Sesiones distintas a las que asistio cada estudiante.
+    asistio_por_est = {}
+    for r in registros:
+        sid = r.get("studentId")
+        ses = r.get("sessionId")
+        if sid and ses:
+            asistio_por_est.setdefault(sid, set()).add(ses)
+
+    en_riesgo = []
+    for est in matriculados:
+        asistio = len(asistio_por_est.get(est, set()))
+        falto = clases_dadas - asistio
+        pct = (falto / clases_dadas) * 100
+        if pct >= umbral:
+            en_riesgo.append({
+                "studentId": est,
+                "asistio": asistio,
+                "falto": falto,
+                "pct_inasistencia": round(pct, 1),
+            })
+    en_riesgo.sort(key=lambda x: (-x["pct_inasistencia"], x["studentId"]))
+    return {"clases_dadas": clases_dadas, "umbral": umbral, "en_riesgo": en_riesgo}
+
+
+def _mensaje_alerta(resultados_por_curso):
+    """Arma el texto del correo con los estudiantes en riesgo por curso."""
+    lineas = [
+        "Alerta de inasistencias — Sistema de asistencia con QR",
+        "",
+        f"Umbral: faltar a {UMBRAL_INASISTENCIA}% o mas de las clases ya dadas.",
+        "",
+    ]
+    hubo_alguno = False
+    for course_id in sorted(resultados_por_curso):
+        datos = resultados_por_curso[course_id]
+        en_riesgo = datos["en_riesgo"]
+        if not en_riesgo:
+            continue
+        hubo_alguno = True
+        lineas.append(f"Curso {course_id} ({datos['clases_dadas']} clases dadas):")
+        for e in en_riesgo:
+            lineas.append(
+                f"  - Estudiante {e['studentId']}: falto a {e['falto']} de "
+                f"{datos['clases_dadas']} ({e['pct_inasistencia']}% inasistencia)"
+            )
+        lineas.append("")
+    if not hubo_alguno:
+        return None  # nadie supera el umbral: no se envia correo
+    lineas.append("Coordinacion: por favor contactar a los estudiantes listados.")
+    return "\n".join(lineas)
+
+
+def procesar_alerta_inasistencias(event):
+    """Evalua inasistencias de todos los cursos con lista de matriculados y, si
+    hay estudiantes en riesgo, publica un unico correo-resumen en SNS."""
+    if not TOPIC_INASISTENCIAS_ARN:
+        print("ERROR de configuracion: falta TOPIC_INASISTENCIAS_ARN")
+        return {"alertados": 0, "error": "sin topic"}
+
+    # Cursos a evaluar: los que tienen lista de matriculados cargada en S3.
+    cursos = _listar_cursos_con_matriculados()
+    resultados = {}
+    for course_id in cursos:
+        try:
+            datos = calcular_inasistencias(course_id, UMBRAL_INASISTENCIA)
+            if datos is not None:
+                resultados[course_id] = datos
+        except ClientError as exc:
+            print(
+                f"ERROR de AWS evaluando inasistencias de {course_id}: "
+                f"{exc.response.get('Error', {}).get('Code')}"
+            )
+
+    mensaje = _mensaje_alerta(resultados)
+    total_en_riesgo = sum(len(d["en_riesgo"]) for d in resultados.values())
+    if mensaje is None:
+        print("Alerta de inasistencias: nadie supera el umbral, no se envia correo")
+        return {"cursos_evaluados": len(resultados), "alertados": 0}
+
+    try:
+        _get_sns().publish(
+            TopicArn=TOPIC_INASISTENCIAS_ARN,
+            Subject="Alerta de inasistencias (resumen semanal)",
+            Message=mensaje,
+        )
+    except ClientError as exc:
+        print(f"ERROR de AWS al publicar en SNS: {exc.response.get('Error', {}).get('Code')}")
+        return {"cursos_evaluados": len(resultados), "alertados": total_en_riesgo, "error": "sns"}
+
+    print(f"Alerta de inasistencias enviada: {total_en_riesgo} estudiante(s) en riesgo")
+    return {"cursos_evaluados": len(resultados), "alertados": total_en_riesgo}
+
+
+def _listar_cursos_con_matriculados():
+    """Lista los courseId que tienen un objeto matriculados/<courseId>.json."""
+    if not BUCKET_MATRICULADOS:
+        return []
+    cursos = []
+    try:
+        paginador = _get_s3().get_paginator("list_objects_v2")
+        for pagina in paginador.paginate(Bucket=BUCKET_MATRICULADOS, Prefix="matriculados/"):
+            for obj in pagina.get("Contents", []):
+                clave = obj["Key"]
+                if clave.endswith(".json"):
+                    cursos.append(clave[len("matriculados/"):-len(".json")])
+    except ClientError as exc:
+        print(f"ERROR de AWS al listar matriculados: {exc.response.get('Error', {}).get('Code')}")
+    return sorted(c for c in cursos if c)
+
+
 # ---------------------------------------------------------------------------
 # Dispatcher: distingue evento HTTP vs EventBridge
 # ---------------------------------------------------------------------------
@@ -506,6 +716,10 @@ def _es_evento_programado(event):
 
 def lambda_handler(event, context):
     event = event or {}
+    # Regla semanal de inasistencias: EventBridge envia Input {"modo": ...}, que
+    # reemplaza el evento completo. Se revisa antes que las demas ramas.
+    if event.get("modo") == "alerta-inasistencias":
+        return procesar_alerta_inasistencias(event)
     if _es_evento_http(event):
         return procesar_solicitud_api(event)
     if _es_evento_programado(event):

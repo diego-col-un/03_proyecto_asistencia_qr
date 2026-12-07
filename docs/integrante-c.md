@@ -141,29 +141,23 @@ compartida de A; por eso se deja documentada y **no** se implementó por defecto
   Por eso el recurso es **condicional** (`HabilitarPresupuesto=false` por
   defecto) y su fallo no tumba el stack. Ver `docs/guia-despliegue.md`.
 
-## 10. Reto extra (SNS por inasistencias) — diseño, no implementado
+## 10. Reto extra (SNS por inasistencias) — IMPLEMENTADO (Integrante A)
 
-El enunciado contempla un reto extra: alertar por correo al superar un límite de
-inasistencias. **No se implementa como funcional** porque depende de datos que
-hoy no existen en el repositorio:
+El reto extra (alertar al superar un límite de inasistencias) **ya está
+implementado** por A, sobre la Lambda de reportes. Detalle completo en
+`docs/reto-sns-inasistencias.md`. Resumen de cómo se resolvieron las dos piezas
+que antes faltaban:
 
-- **No hay lista oficial de matriculados**, y sin ella no se puede calcular
-  inasistencia (solo se conocen los presentes). No se inventan estudiantes.
-- **No hay un umbral acordado** de inasistencias con el equipo.
+- **Lista de matriculados:** coordinación sube un JSON por curso a un bucket S3
+  privado (`matriculados/<courseId>.json`). Sin lista, el curso se omite (no se
+  inventan estudiantes).
+- **Umbral:** parámetro de CloudFormation `UmbralInasistencia` (default 50%),
+  medido como % de inasistencia sobre las **clases ya dadas** del curso.
 
-Diseño propuesto para cuando esos datos existan:
+Funcionamiento: una regla de EventBridge **semanal** invoca la Lambda en modo
+`alerta-inasistencias`; esta calcula, por cada curso con matriculados, los
+estudiantes que faltaron a ≥ umbral, y publica **un solo correo-resumen** en un
+topic SNS dirigido a coordinación (decisión 11 en `decisiones.md`). Verificado
+end-to-end en AWS: 4 estudiantes en riesgo detectados y publicados en SNS.
 
-1. Fuente de matriculados: una tabla DynamoDB `matriculados` (PK `courseId`, SK
-   `studentId`) o un objeto en S3, cargada por coordinación.
-2. Reutilizar `generar_html` / la lógica de presentes vs. matriculados para
-   calcular ausentes y porcentaje.
-3. Umbral configurable por variable de entorno (p. ej. `UMBRAL_INASISTENCIA`).
-4. `AWS::SNS::Topic` + suscripción por correo (requiere confirmar la suscripción
-   desde el email). Publicar un mensaje cuando el % supere el umbral.
-5. Evitar alertas duplicadas: registrar en DynamoDB qué (curso, fecha) ya
-   alertó, o usar una marca idempotente.
-6. Incluir el costo de SNS en `docs/modelo_costos.py` (es despreciable: los
-   primeros 1 000 correos/mes son gratis).
-
-Mientras no haya matriculados ni umbral, **esto no puede considerarse
-funcional** y no se afirma lo contrario.
+Costo: ~0 USD (reglas EventBridge gratis; SNS con 1 000 correos/mes gratis).
